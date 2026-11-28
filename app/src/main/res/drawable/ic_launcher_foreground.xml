@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hai mũi tên ngược chiều (đổi qua lại), vùng an toàn 66dp giữa khung 108dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,38 L62,38 L62,30 L76,42 L62,54 L62,46 L34,46 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M74,62 L46,62 L46,54 L32,66 L46,78 L46,70 L74,70 Z" />
+</vector>
