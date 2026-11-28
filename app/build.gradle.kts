@@ -16,8 +16,8 @@ android {
         applicationId = "com.samuelcruz.bochuyendoi"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     // Unit tests chạy trên mã của bản release: `testReleaseUnitTest assembleRelease` chỉ compile Kotlin một lần.

@@ -25,11 +25,19 @@ class RatesRepository(private val prefs: Prefs) {
     val table: StateFlow<RateTable?> = _table.asStateFlow()
 
     private fun loadCached(): RateTable? =
-        prefs.get(KEY, "").takeIf { it.isNotEmpty() }?.let { runCatching { json.decodeFromString(RateTable.serializer(), it) }.getOrNull() }
+        prefs.get(KEY, "").takeIf { it.isNotEmpty() }
+            ?.let { runCatching { json.decodeFromString(RateTable.serializer(), it) }.getOrNull() }
+            ?.let { t -> t.copy(rates = t.rates.distinctBy { it.code }) }
 
-    /** Còn phải chờ bao lâu (ms) mới được tải lại. */
-    fun waitMs(now: Long = System.currentTimeMillis()): Long =
-        (_table.value?.fetchedAt?.let { it + VcbRates.MIN_INTERVAL_MS - now } ?: 0L).coerceAtLeast(0L)
+    /** Lần gần nhất Vietcombank TRẢ LỜI (kể cả lỗi HTTP): không gọi nhanh hơn 5 phút một lần. Mất mạng thì không tính. */
+    @Volatile
+    private var lastAttemptAt = 0L
+
+    /** Còn phải chờ bao lâu (ms) mới được tải lại. Đồng hồ máy bị chỉnh lùi thì không bắt chờ quá 5 phút. */
+    fun waitMs(now: Long = System.currentTimeMillis()): Long {
+        val last = maxOf(_table.value?.fetchedAt ?: 0L, lastAttemptAt)
+        return (last + VcbRates.MIN_INTERVAL_MS - now).coerceIn(0L, VcbRates.MIN_INTERVAL_MS)
+    }
 
     /** Tải bảng mới (XML trước, JSON dự phòng). Ném lỗi với thông báo cho người dùng nếu thất bại. */
     suspend fun refresh(): RateTable = withContext(Dispatchers.IO) {
@@ -58,7 +66,9 @@ class RatesRepository(private val prefs: Prefs) {
             c.readTimeout = 15_000
             c.instanceFollowRedirects = true
             c.setRequestProperty("User-Agent", "BoChuyenDoi/1.0 (Android)")
-            if (c.responseCode != 200) throw java.io.IOException("HTTP ${c.responseCode}")
+            val code = c.responseCode
+            lastAttemptAt = System.currentTimeMillis()   // máy chủ đã trả lời: tính vào giới hạn 5 phút
+            if (code != 200) throw java.io.IOException("HTTP $code")
             val out = ByteArrayOutputStream()
             c.inputStream.use { input ->
                 val buf = ByteArray(16 * 1024)

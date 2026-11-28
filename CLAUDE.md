@@ -50,9 +50,17 @@ ui/             Tools (home entries), theme/, components/ (NumberField + VnGroup
 
 ## Rules worth knowing
 
-- **Numbers:** every amount is `BigDecimal`; money is rounded to whole đồng (`HALF_UP`). Input fields keep the raw
-  string; a typed '.' becomes the decimal comma (the thousands dots are inserted automatically), a pasted
-  "1.234.567" or "1.234,5" keeps its dots as grouping. Number bases never use thousands dots.
+- **Numbers:** every amount is `BigDecimal`; money is rounded to whole đồng (`HALF_UP`). Input fields hold a
+  `TextFieldValue` over the raw string (`rememberNumberValue` resyncs synchronously when the raw value changes
+  outside, `applyNumberEdit` → pure `VnNumber.edit`, JVM-tested): typed '.' = decimal comma, a second separator is
+  ignored, `maxLength` rejects keystrokes (never truncates), the cursor keeps its distance from the end. A paste
+  (more than one inserted char, measured from the old selection) is parsed by shape: "50.000", "1.234,5",
+  "1,234,567", "26,030.00", "1,23 × 10⁻⁷", "1e5". Over 40 chars = ignored. Number bases never use thousands dots.
+- **UI:** fixed palette (no dynamic colour) + one `Accent` per tool (`ui/Tools.kt`); Home = Today card (solar +
+  lunar date, cached USD / EUR), search (diacritics folded), recent tools, 3-column sections. Unit / currency
+  screens = `ConverterCard` (from / to, ⇅) + `UnitSheet` (bottom sheet, search, sections) + `AllResultsCard`.
+  Other tools = `ToolTabs` (segmented for short labels, scrollable tabs otherwise) + `InputCard` + `SummaryCard` /
+  `DetailCard` + `InfoNote` (collapsed explanations). Tab inputs persist via `data/PrefState.rememberPref`.
 - **Salary (Gross ↔ Net):** `SalaryVn.RULES` is a dated list; add a new entry when the law changes, never edit an
   old one. Current sources (researched 2026-11-28): PIT 5 brackets 5/10/20/30/35% at 10/30/60/100 M (Law
   109/2025/QH15, applies to salary from tax year 2026; Decree 253/2026/NĐ-CP); family deduction 15.5 M + 6.2 M per
@@ -60,9 +68,13 @@ ui/             Tools (home entries), theme/, components/ (NumberField + VnGroup
   union fee optional); BHXH/BHYT cap 20 × base salary (2.34 M → 2.53 M from 2026-07-01, Decree 161/2026); BHTN cap
   20 × regional minimum (Decree 293/2025 for 2026, Decree 399/2026 from 2027-01-01). Net → Gross is a bisection
   (net is monotonic in gross). Exempt allowances and the <3-month 10% flat rule are not modelled (hint text).
+- **Currency maths:** VND → foreign always uses the sell rate; foreign → VND the chosen kind (transfer / cash buy,
+  or sell); foreign → foreign = sell the source at its buy rate, buy the target at its sell rate (`VcbRates.legs`).
 - **Exchange rates:** Vietcombank public endpoints, undocumented, "for reference only, one request per 5 minutes".
   XML numbers "25,650.00", "-" = none; JSON numbers "25650.00", "0.00" = none. The app refreshes on open when the
-  cache is older than 1 hour, otherwise on ⟳, never faster than 5 minutes. INTERNET is the only permission;
+  cache is older than 1 hour, otherwise on ⟳, never faster than 5 minutes after the server last answered (a network
+  failure does not count). A new table must contain a plausible USD rate before it replaces the cache; numbers must
+  be plain decimals (no exponent). INTERNET is the only permission;
   cleartext is disabled.
 - **Lunar calendar:** tests replay the amlich_vietnam suite (Tết 1985–2026, leap months, round trip every day
   1900–2100).

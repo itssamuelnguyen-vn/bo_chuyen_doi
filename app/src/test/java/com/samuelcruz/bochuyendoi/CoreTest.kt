@@ -31,17 +31,55 @@ private fun assertNum(expected: String, actual: BigDecimal) =
 class VnNumberTest {
     @Test
     fun sanitize_typingAndPasting() {
-        assertEquals("1234567", VnNumber.sanitize("1.234.567"))      // dán số có dấu nghìn
-        assertEquals("12,5", VnNumber.sanitize("12.5"))              // bàn phím chỉ có dấu chấm
-        assertEquals("1234,5", VnNumber.sanitize("1.234,5"))         // kiểu Việt
-        assertEquals("12,345", VnNumber.sanitize("12.345"))          // gõ dấu chấm = thập phân
-        assertEquals("12", VnNumber.sanitize("00012"))
-        assertEquals("0,5", VnNumber.sanitize(",5"))
-        assertEquals("1,25", VnNumber.sanitize("1,2,5"))             // chỉ giữ dấu phẩy đầu
-        assertEquals("15", VnNumber.sanitize("-15"))                 // không cho số âm
-        assertEquals("-15", VnNumber.sanitize("-15", allowNegative = true))
-        assertEquals("125", VnNumber.sanitize("1,25", allowDecimal = false))
-        assertEquals("100000", VnNumber.sanitize("100 000 ₫"))
+        fun typed(t: String) = VnNumber.sanitizeOrNull(t)
+        fun pasted(t: String) = VnNumber.sanitizeOrNull(t, pasted = true)
+        // Gõ phím: dấu chấm = thập phân, chỉ giữ dấu phẩy đầu
+        assertEquals("12,5", typed("12.5"))
+        assertEquals("12,345", typed("12.345"))
+        assertEquals("12", typed("00012"))
+        assertEquals("0,5", typed(",5"))
+        assertEquals("1,25", typed("1,2,5"))
+        assertEquals("15", typed("-15"))
+        assertEquals("-15", VnNumber.sanitizeOrNull("-15", allowNegative = true))
+        assertEquals("125", VnNumber.sanitizeOrNull("1,25", allowDecimal = false))
+        assertNull(typed("1".repeat(41)))
+        // Dán: đoán dạng số
+        assertEquals("1234567", pasted("1.234.567"))
+        assertEquals("1234,5", pasted("1.234,5"))
+        assertEquals("50000", pasted("50.000 ₫"))          // kết quả copy từ chính app
+        assertEquals("0,125", pasted("0.125"))             // không phải nghìn
+        assertEquals("26030,00", pasted("26,030.00"))      // kiểu Anh
+        assertEquals("1234567", pasted("1,234,567"))
+        assertEquals("100000", pasted("100 000 ₫"))
+        assertEquals("0,000000123", pasted("1,23 × 10⁻⁷"))  // dạng khoa học copy từ app
+        assertEquals("100000", pasted("1e5"))
+        assertEquals("-5", VnNumber.sanitizeOrNull("−5", allowNegative = true, pasted = true))   // dấu trừ Unicode
+        assertNull(pasted("1 × 10²⁰⁰"))                    // quá lớn: bỏ qua, không đoán bừa
+        assertEquals(60, VnNumber.parseIntIn("60", 1..600))
+        assertNull(VnNumber.parseIntIn("4294967356", 1..600))
+        assertNull(VnNumber.parseIntIn("1,5", 1..600))
+        assertNull(VnNumber.toRaw(bd("1e60")))
+    }
+
+    @Test
+    fun edit_cursorAndSeparators() {
+        // Gõ "," vào ô trống: "0," và con trỏ sau dấu phẩy
+        assertEquals("0," to 2, VnNumber.edit("", ",", 1, false, true))
+        // Xóa "1" của "1,5": "0,5", gõ tiếp "2" ở đầu -> "2,5"
+        assertEquals("0,5" to 1, VnNumber.edit("1,5", ",5", 0, false, true))
+        assertEquals("2,5", VnNumber.edit("0,5", "02,5", 2, false, true)!!.first)
+        // Đã có dấu phẩy: gõ "." hoặc "," bị bỏ qua, không dời dấu thập phân
+        assertNull(VnNumber.edit("12,5", "12,5.", 5, false, true))
+        assertNull(VnNumber.edit("1234,56", "12,34,56", 3, false, true))
+        // Chọn hết rồi dán "50.000" = năm mươi nghìn (kể cả khi ô đang là "50000": khác nhau chỉ một dấu chấm)
+        assertEquals("50000", VnNumber.edit("100000", "50.000", 6, false, true, oldSelection = 0 until 6)!!.first)
+        assertEquals("50000", VnNumber.edit("50000", "50.000", 6, false, true, oldSelection = 0 until 5)!!.first)
+        assertEquals("1000", VnNumber.edit("12000", "1.000", 5, false, true, oldSelection = 0 until 5)!!.first)
+        // Ô số nguyên: dán "2,5" bị bỏ qua
+        assertNull(VnNumber.sanitizeOrNull("2,5", allowDecimal = false, pasted = true))
+        // Giới hạn số chữ số (ô ngày / người phụ thuộc)
+        assertNull(VnNumber.edit("12", "123", 3, false, false, maxLength = 2))
+        assertEquals("3", VnNumber.edit("", "3", 1, false, false, maxLength = 2)!!.first)
     }
 
     @Test
@@ -87,6 +125,8 @@ class UnitsTest {
         assertNum("1.609344", conv(Units.LENGTH, "1", "mi", "km"))
         assertNum("360", conv(Units.AREA, "1", "saobac", "m2"))
         assertNum("10", conv(Units.AREA, "1", "maubac", "saobac"))
+        assertNum("10", conv(Units.AREA, "1", "mautrung", "saotrung"))
+        assertNum("1296", conv(Units.AREA, "1", "conglon", "m2"))
         assertNum("10", conv(Units.MASS, "1", "luong", "chi"))
         assertNum("37.5", conv(Units.MASS, "1", "luong", "g"))
         assertNum("1.073741824", conv(Units.DATA, "1", "GiB", "GB"))
@@ -122,7 +162,7 @@ class NumberBaseTest {
         assertEquals("1111 1111", NumberBase.grouped(BigInteger.valueOf(255), 2))
         assertEquals("1.000.000", NumberBase.grouped(BigInteger.valueOf(1_000_000), 10))
         assertEquals("-FF", NumberBase.format(BigInteger.valueOf(-255), 16))
-        assertEquals("101", NumberBase.sanitize("1021 01", 2).let { it }.take(3))
+        assertEquals("10101", NumberBase.sanitize("1021 01", 2))
         assertNull(NumberBase.parse("", 10))
         assertEquals(BigInteger("123456789012345678901234567890"), NumberBase.parse(NumberBase.format(BigInteger("123456789012345678901234567890"), 36), 36))
     }
@@ -232,6 +272,8 @@ class FinanceTest {
         assertTrue("apr $apr", apr in bd("21")..bd("22"))
         val zero = Loan.plan(bd("1200"), BigDecimal.ZERO, 12, Loan.Method.ANNUITY)
         assertNum("100", zero.firstPayment)
+        // Lãi cực nhỏ: (1 + r)^n làm tròn bằng 1 -> không chia cho 0
+        assertNum("100", Loan.plan(bd("1200"), bd("0.0000000000000000000000000000000001"), 12, Loan.Method.ANNUITY).firstPayment)
     }
 
     @Test
@@ -273,8 +315,24 @@ class FinanceTest {
     }
 
     @Test
+    fun salaryCapsAndOptions() {
+        val rules = SalaryVn.rulesFor(LocalDate.of(2026, 11, 1))
+        // Vùng IV: trần BHTN 20 × 3,7 tr = 74 tr
+        val r = SalaryVn.grossToNet(SalaryVn.Input(bd("90000000"), region = 4, rules = rules))
+        assertNum("740000", r.unemployment)
+        // Đóng bảo hiểm trên lương thấp hơn + công đoàn
+        val low = SalaryVn.grossToNet(SalaryVn.Input(bd("30000000"), insuranceSalary = bd("10000000"), rules = rules, unionFee = true))
+        assertNum("800000", low.social); assertNum("200000", low.employerUnion)
+        // Nửa đầu 2026: lương cơ sở 2,34 tr -> trần 46,8 tr
+        assertNum("3744000", SalaryVn.grossToNet(SalaryVn.Input(bd("100000000"), rules = SalaryVn.rulesFor(LocalDate.of(2026, 3, 1)))).social)
+        // Net = gross khi không đóng bảo hiểm, không phải nộp thuế
+        val same = SalaryVn.netToGross(bd("10000000"), SalaryVn.Input(BigDecimal.ZERO, insuranceSalary = BigDecimal.ZERO, rules = rules))
+        assertNum("10000000", same.gross)
+    }
+
+    @Test
     fun salaryNetToGross() {
-        val input = SalaryVn.Input(BigDecimal.ZERO, dependents = 2, region = 2)
+        val input = SalaryVn.Input(BigDecimal.ZERO, dependents = 2, region = 2, rules = SalaryVn.rulesFor(LocalDate.of(2026, 11, 1)))
         for (net in listOf("8000000", "26215000", "45000000", "120000000")) {
             val r = SalaryVn.netToGross(bd(net), input)
             assertTrue("net $net -> ${r.net}", r.net >= bd(net) && r.net - bd(net) <= bd("2"))
@@ -304,9 +362,13 @@ class RatesTest {
         assertEquals("YEN", t.rate("JPY")!!.name)
         assertNum("2565000", VcbRates.convert(t, bd("100"), "USD", "VND", VcbRates.Kind.TRANSFER)!!)
         assertNum("100", VcbRates.convert(t, bd("2603000"), "VND", "USD", VcbRates.Kind.SELL)!!)
+        // VND -> ngoại tệ = mua ngoại tệ: luôn giá bán ra, dù đang chọn Chuyển khoản
+        assertNum("100", VcbRates.convert(t, bd("2603000"), "VND", "USD", VcbRates.Kind.TRANSFER)!!)
         assertNull(VcbRates.convert(t, bd("1"), "DKK", "VND", VcbRates.Kind.CASH))
-        // USD -> JPY qua VND
-        assertEquals("16.251,7", VnNumber.format(VcbRates.convert(t, bd("100"), "USD", "JPY", VcbRates.Kind.TRANSFER)!!, 6))
+        // USD -> JPY như đổi thật: bán USD (mua CK 25.650) rồi mua JPY (bán ra 167,01)
+        assertEquals("15.358,4", VnNumber.format(VcbRates.convert(t, bd("100"), "USD", "JPY", VcbRates.Kind.TRANSFER)!!, 6))
+        assertEquals("15.358,4", VnNumber.format(VcbRates.convert(t, bd("100"), "USD", "JPY", VcbRates.Kind.SELL)!!, 6))
+        assertEquals("15.340,4", VnNumber.format(VcbRates.convert(t, bd("100"), "USD", "JPY", VcbRates.Kind.CASH)!!, 6))
     }
 
     @Test
@@ -321,5 +383,11 @@ class RatesTest {
         assertThrows(FormatError::class.java) { VcbRates.parseXml("<html>maintenance</html>", 1L) }
         assertThrows(FormatError::class.java) { VcbRates.parseJson("not json", 1L) }
         assertThrows(FormatError::class.java) { VcbRates.parseJson("{\"Data\":[]}", 1L) }
+        assertThrows(FormatError::class.java) { VcbRates.parseJson("{\"Data\":[1,2,\"x\"]}", 1L) }
+        assertThrows(FormatError::class.java) { VcbRates.parseJson("{\"Data\":{}}", 1L) }
+        // Số mũ khổng lồ / định dạng số đổi kiểu Việt: bị từ chối, không làm hết RAM hay ra số sai
+        assertThrows(FormatError::class.java) { VcbRates.parseXml(xml.replace("25,650.00", "1E+999999999"), 1L) }
+        assertThrows(FormatError::class.java) { VcbRates.parseXml(xml.replace("25,650.00", "25.650,00"), 1L) }
+        assertThrows(FormatError::class.java) { VcbRates.parseJson(json.replace("\"25650.00\"", "\"25,650.00\""), 1L) }
     }
 }

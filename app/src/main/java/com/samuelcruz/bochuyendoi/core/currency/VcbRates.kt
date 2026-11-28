@@ -60,36 +60,53 @@ object VcbRates {
             val a = ATTR.findAll(m.groupValues[1]).associate { it.groupValues[1] to it.groupValues[2] }
             val code = a["CurrencyCode"]?.trim()?.uppercase()?.takeIf { it.matches(Regex("[A-Z]{3}")) } ?: return@mapNotNull null
             Rate(code, a["CurrencyName"]?.trim().orEmpty(), xmlNumber(a["Buy"]), xmlNumber(a["Transfer"]), xmlNumber(a["Sell"]))
-        }.toList()
-        if (rates.isEmpty()) throw FormatError("Không đọc được bảng tỷ giá")
-        val updated = DATETIME.find(xml)?.groupValues?.get(1)?.trim().orEmpty()
-        return RateTable(updated, fetchedAt, "Vietcombank", rates)
+        }.toList().distinctBy { it.code }
+        val updated = DATETIME.find(xml)?.groupValues?.get(1)?.trim().orEmpty().take(40)
+        return checked(RateTable(updated, fetchedAt, "Vietcombank", rates))
     }
 
-    /** "25,650.00" -> "25650.00"; "-" hoặc trống -> null. */
+    /** "25,650.00" -> "25650.00"; "-" hoặc trống -> null. Chỉ nhận dạng số bình thường (không có số mũ, không quá lớn). */
     private fun xmlNumber(v: String?): String? {
         val t = v?.trim()?.replace(",", "") ?: return null
         if (t.isEmpty() || t == "-") return null
-        return t.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }?.toPlainString()
+        return strictNumber(t)
     }
 
-    fun parseJson(text: String, fetchedAt: Long): RateTable {
-        val root = try {
-            Json.parseToJsonElement(text).jsonObject
-        } catch (e: Exception) {
-            throw FormatError("Không đọc được bảng tỷ giá")
+    private val PLAIN_NUMBER = Regex("\\d{1,9}(\\.\\d{1,8})?")
+
+    /** Số dương dạng "12345.67" (tối đa 9 chữ số phần nguyên, 8 chữ số lẻ); khác đi = null. */
+    private fun strictNumber(t: String): String? =
+        t.takeIf { PLAIN_NUMBER.matches(it) }?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }?.toPlainString()
+
+    /**
+     * Bảng phải "hợp lý" mới được thay bảng đã lưu: có USD với giá chuyển khoản trong khoảng 1.000–1.000.000 VND.
+     * Định dạng số của ngân hàng đổi (vd. "25.650,00") sẽ bị phát hiện ở đây thay vì âm thầm ra số sai.
+     */
+    private fun checked(t: RateTable): RateTable {
+        val usd = t.rate("USD")?.transferValue()
+        if (t.rates.isEmpty() || usd == null || usd < BigDecimal(1_000) || usd > BigDecimal(1_000_000)) {
+            throw FormatError("Bảng tỷ giá không hợp lệ")
         }
+        return t
+    }
+
+    fun parseJson(text: String, fetchedAt: Long): RateTable = try {
+        val root = Json.parseToJsonElement(text).jsonObject
         val data = root["Data"]?.jsonArray ?: throw FormatError("Không đọc được bảng tỷ giá")
         val rates = data.take(MAX_RATES).mapNotNull { el ->
-            val o = el.jsonObject
-            fun s(k: String) = o[k]?.jsonPrimitive?.content
+            val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            fun s(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
             val code = s("currencyCode")?.trim()?.uppercase()?.takeIf { it.matches(Regex("[A-Z]{3}")) } ?: return@mapNotNull null
-            fun num(k: String) = s(k)?.trim()?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }?.toPlainString()
-            Rate(code, s("currencyName")?.trim().orEmpty(), num("cash"), num("transfer"), num("sell"))
-        }
-        if (rates.isEmpty()) throw FormatError("Không đọc được bảng tỷ giá")
-        val updated = root["UpdatedDate"]?.jsonPrimitive?.content.orEmpty()
-        return RateTable(updated, fetchedAt, "Vietcombank", rates)
+            fun num(k: String) = s(k)?.trim()?.let(::strictNumber)
+            Rate(code, s("currencyName")?.trim().orEmpty().take(60), num("cash"), num("transfer"), num("sell"))
+        }.distinctBy { it.code }
+        val updated = (root["UpdatedDate"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty().take(40)
+        checked(RateTable(updated, fetchedAt, "Vietcombank", rates))
+    } catch (e: FormatError) {
+        throw e
+    } catch (e: Exception) {
+        // Sai cấu trúc JSON (mảng thay vì đối tượng, kiểu dữ liệu lạ...): báo "dữ liệu lạ", không phải "mất mạng".
+        throw FormatError("Không đọc được bảng tỷ giá")
     }
 
     /** Loại tỷ giá dùng để đổi. */
@@ -99,22 +116,37 @@ object VcbRates {
         SELL("Bán ra", "Giá VCB bán (bạn mua ngoại tệ)"),
     }
 
+    /** Tỷ giá loại [kind] (> 0), null nếu không có. Bảng lưu từ bản cũ có thể chứa "0": không bao giờ chia cho 0. */
     fun rateOf(r: Rate, kind: Kind): BigDecimal? = when (kind) {
         Kind.TRANSFER -> r.transferValue()
         Kind.CASH -> r.cashValue()
         Kind.SELL -> r.sellValue()
-    }
+    }?.takeIf { it.signum() > 0 }
 
     /**
-     * Đổi [amount] từ [from] sang [to] ("VND" hoặc mã ngoại tệ) theo loại tỷ giá [kind], qua VND.
-     * null nếu một trong hai không có tỷ giá loại đó.
+     * Đổi [amount] từ [from] sang [to] ("VND" hoặc mã ngoại tệ). null nếu thiếu tỷ giá cần dùng.
+     *  - Có một bên là VND: dùng đúng loại tỷ giá [kind] đang chọn (quy đổi theo giá đó).
+     *  - Hai ngoại tệ (vd. EUR → USD): như đổi thật ở ngân hàng: bán [from] cho ngân hàng (giá mua chuyển khoản, hoặc
+     *    tiền mặt nếu đang chọn Tiền mặt) rồi mua [to] (giá bán ra).
      */
     fun convert(table: RateTable, amount: BigDecimal, from: String, to: String, kind: Kind): BigDecimal? {
         if (from == to) return amount
-        val vnd = if (from == "VND") amount else rateOf(table.rate(from) ?: return null, kind)?.let { amount.multiply(it, VnNumber.MATH) } ?: return null
+        val (fromKind, toKind) = legs(from, to, kind)
+        val vnd = if (from == "VND") amount else rateOf(table.rate(from) ?: return null, fromKind)?.let { amount.multiply(it, VnNumber.MATH) } ?: return null
         if (to == "VND") return vnd
-        val toRate = rateOf(table.rate(to) ?: return null, kind) ?: return null
+        val toRate = rateOf(table.rate(to) ?: return null, toKind) ?: return null
         return vnd.divide(toRate, VnNumber.MATH)
+    }
+
+    /**
+     * Loại tỷ giá dùng cho từng phía. VND → ngoại tệ = bạn MUA ngoại tệ: luôn giá bán ra. Ngoại tệ → VND: theo [kind]
+     * (Chuyển khoản / Tiền mặt = ngân hàng mua của bạn; Bán ra = giá để mua lượng ngoại tệ đó). Hai ngoại tệ: bán tiền
+     * đi (giá mua CK hoặc TM) rồi mua tiền đến (giá bán ra).
+     */
+    fun legs(from: String, to: String, kind: Kind): Pair<Kind, Kind> = when {
+        from == "VND" -> Kind.SELL to Kind.SELL
+        to == "VND" -> kind to kind
+        else -> (if (kind == Kind.CASH) Kind.CASH else Kind.TRANSFER) to Kind.SELL
     }
 
     fun displayName(r: Rate): String = VI_NAMES[r.code] ?: r.name.lowercase().replaceFirstChar { it.uppercase() }

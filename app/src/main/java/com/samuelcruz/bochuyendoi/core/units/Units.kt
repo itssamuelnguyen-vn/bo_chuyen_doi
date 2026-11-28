@@ -79,7 +79,7 @@ object Units {
             u("saobac", "Sào Bắc Bộ", "sào", "360", "360 m²"),
             u("maubac", "Mẫu Bắc Bộ", "mẫu", "3600", "10 sào = 3.600 m²"),
             u("thuocbac", "Thước Bắc Bộ", "thước", "24", "1/15 sào = 24 m²"),
-            u("saotrung", "Sào Trung Bộ", "sào", "500", "500 m²"),
+            u("saotrung", "Sào Trung Bộ", "sào", "497", "497 m² (1/10 mẫu)"),
             u("mautrung", "Mẫu Trung Bộ", "mẫu", "4970", "4.970 m²"),
             u("cong", "Công đất Nam Bộ", "công", "1000", "công tầm nhỏ, 1.000 m²"),
             u("conglon", "Công tầm lớn", "công", "1296", "1.296 m²"),
@@ -171,6 +171,30 @@ object Units {
     )
 
     val ALL = listOf(LENGTH, MASS, AREA, VOLUME, SPEED, TIME, DATA)
+
+    private val VIETNAMESE = setOf(
+        "thuoc", "tac", "truong", "lang", "yen", "ta", "luong", "chi", "phanvang",
+        "saobac", "maubac", "thuocbac", "saotrung", "mautrung", "cong", "conglon",
+    )
+    private val IMPERIAL = setOf(
+        "in", "ft", "yd", "mi", "lb", "oz", "st", "in2", "ft2", "yd2", "acre", "mi2",
+        "tsp", "tbsp", "floz", "cup", "pt", "qt", "gal", "galuk", "bbl", "ft3", "in3", "mph", "fts",
+    )
+    private val OTHER = setOf("au", "ly", "nmi", "kn", "ozt", "ct", "mach", "c")
+
+    /** Nhóm hiển thị trong bảng chọn đơn vị ("" = không chia nhóm). */
+    fun sectionOf(group: UnitGroup, unit: UnitDef): String = when {
+        group.id == "time" -> ""
+        group.id == "data" -> when {
+            unit.id.endsWith("iB") -> "Nhị phân (1.024)"
+            unit.id.contains("bit") -> "Bit (tốc độ mạng)"
+            else -> "Thập phân (1.000)"
+        }
+        unit.id in VIETNAMESE -> "Việt Nam"
+        unit.id in IMPERIAL -> "Anh – Mỹ"
+        unit.id in OTHER -> "Khác"
+        else -> "Hệ mét"
+    }
 
     fun group(id: String): UnitGroup? = ALL.firstOrNull { it.id == id }
 }

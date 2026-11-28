@@ -48,8 +48,8 @@ object SalaryVn {
     private val REGION_2027 = listOf(m(5_700_000), m(5_080_000), m(4_450_000), m(4_040_000))
 
     val RULES = listOf(
-        Rules(LocalDate.of(2026, 1, 1), "01/2026 – 06/2026", m(2_340_000), REGION_2026, m(15_500_000), m(6_200_000), FIVE_BRACKETS),
-        Rules(LocalDate.of(2026, 7, 1), "07/2026 – 12/2026", m(2_530_000), REGION_2026, m(15_500_000), m(6_200_000), FIVE_BRACKETS),
+        Rules(LocalDate.of(2026, 1, 1), "T1–T6/2026", m(2_340_000), REGION_2026, m(15_500_000), m(6_200_000), FIVE_BRACKETS),
+        Rules(LocalDate.of(2026, 7, 1), "T7–T12/2026", m(2_530_000), REGION_2026, m(15_500_000), m(6_200_000), FIVE_BRACKETS),
         Rules(LocalDate.of(2027, 1, 1), "Từ 01/2027", m(2_530_000), REGION_2027, m(15_500_000), m(6_200_000), FIVE_BRACKETS),
     )
 
@@ -70,7 +70,8 @@ object SalaryVn {
         val region: Int = 1,
         /** Lương đóng bảo hiểm nếu khác lương gross (nhiều công ty đóng trên mức thấp hơn); null = bằng gross. */
         val insuranceSalary: BigDecimal? = null,
-        val rules: Rules = RULES.last(),
+        /** Mặc định: quy định đang áp dụng hôm nay. */
+        val rules: Rules = rulesFor(LocalDate.now()),
         val unionFee: Boolean = false,
     )
 
@@ -141,13 +142,17 @@ object SalaryVn {
      * và các bậc thuế làm hàm gãy khúc nên không có công thức đóng gọn).
      */
     fun netToGross(targetNet: BigDecimal, input: Input): Result {
-        var lo = targetNet
-        var hi = targetNet.multiply(BigDecimal(2)).add(m(50_000_000))
-        while (grossToNet(input.copy(gross = hi, insuranceSalary = input.insuranceSalary)).net < targetNet) hi = hi.multiply(BigDecimal(2))
-        repeat(80) {
-            if (hi.subtract(lo) <= BigDecimal.ONE) return@repeat
+        val target = vnd(targetNet.max(BigDecimal.ZERO))
+        // Net không bao giờ lớn hơn gross: gross = net là cận dưới; nếu đã đủ (không bảo hiểm, không thuế) thì xong.
+        var lo = target
+        val atLo = grossToNet(input.copy(gross = lo))
+        if (atLo.net >= target) return atLo
+        var hi = target.multiply(BigDecimal(2)).add(m(50_000_000))
+        while (grossToNet(input.copy(gross = hi)).net < target) hi = hi.multiply(BigDecimal(2))
+        // Chia đôi tới khi hai cận cách nhau 1 đồng: hi là gross nhỏ nhất cho net ≥ mục tiêu.
+        while (hi.subtract(lo) > BigDecimal.ONE) {
             val mid = vnd(lo.add(hi).divide(BigDecimal(2), VnNumber.MATH))
-            if (grossToNet(input.copy(gross = mid)).net < targetNet) lo = mid else hi = mid
+            if (grossToNet(input.copy(gross = mid)).net < target) lo = mid else hi = mid
         }
         return grossToNet(input.copy(gross = hi))
     }

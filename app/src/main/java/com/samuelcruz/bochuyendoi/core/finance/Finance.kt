@@ -39,12 +39,7 @@ object Loan {
         var balance = principal
         when (method) {
             Method.ANNUITY -> {
-                val pay = if (r.signum() == 0) principal.divide(BigDecimal(months), MC)
-                else {
-                    // P × r / (1 − (1 + r)^−n)
-                    val pow = BigDecimal.ONE.add(r).pow(months, MC)
-                    principal.multiply(r, MC).multiply(pow, MC).divide(pow.subtract(BigDecimal.ONE), MC)
-                }
+                val pay = annuityPayment(principal, r, months)
                 val payRounded = vnd(pay)
                 for (m in 1..months) {
                     val interest = vnd(balance.multiply(r, MC))
@@ -76,21 +71,29 @@ object Loan {
         return LoanPlan(rows)
     }
 
+    /** P × r / (1 − (1 + r)^−n); lãi 0 (hoặc nhỏ tới mức (1 + r)^n làm tròn bằng 1) = chia đều gốc. */
+    private fun annuityPayment(principal: BigDecimal, r: BigDecimal, months: Int): BigDecimal {
+        if (r.signum() == 0) return principal.divide(BigDecimal(months), MC)
+        val pow = BigDecimal.ONE.add(r).pow(months, MC)
+        val denominator = pow.subtract(BigDecimal.ONE)
+        if (denominator.signum() == 0) return principal.divide(BigDecimal(months), MC)
+        return principal.multiply(r, MC).multiply(pow, MC).divide(denominator, MC)
+    }
+
     /**
      * Lãi suất năm tương đương theo dư nợ giảm dần (APR) của khoản vay lãi phẳng: cùng số tiền trả mỗi tháng thì lãi
      * dư nợ giảm dần là bao nhiêu %/năm. Tìm bằng chia đôi.
      */
     fun flatToReducingAnnualPercent(flatAnnualPercent: BigDecimal, months: Int): BigDecimal {
-        val principal = BigDecimal(1_000_000)
-        val pay = plan(principal, flatAnnualPercent, months, Method.FLAT).firstPayment
+        // Không làm tròn tới đồng ở đây (số tiền vay lớn, so sánh chính xác).
+        val principal = BigDecimal("1000000000000")
+        val r0 = flatAnnualPercent.divide(HUNDRED, MC).divide(TWELVE, MC)
+        val pay = principal.divide(BigDecimal(months), MC).add(principal.multiply(r0, MC))
         var lo = BigDecimal.ZERO
         var hi = BigDecimal(500)
         repeat(60) {
             val mid = lo.add(hi).divide(BigDecimal(2), MC)
-            val r = mid.divide(HUNDRED, MC).divide(TWELVE, MC)
-            val pow = BigDecimal.ONE.add(r).pow(months, MC)
-            val annuity = if (r.signum() == 0) principal.divide(BigDecimal(months), MC)
-            else principal.multiply(r, MC).multiply(pow, MC).divide(pow.subtract(BigDecimal.ONE), MC)
+            val annuity = annuityPayment(principal, mid.divide(HUNDRED, MC).divide(TWELVE, MC), months)
             if (annuity < pay) lo = mid else hi = mid
         }
         return lo.setScale(2, RoundingMode.HALF_UP)

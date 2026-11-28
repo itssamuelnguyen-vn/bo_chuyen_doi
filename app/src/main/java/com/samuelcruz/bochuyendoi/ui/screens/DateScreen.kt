@@ -31,13 +31,18 @@ import com.samuelcruz.bochuyendoi.core.date.DateCalc
 import com.samuelcruz.bochuyendoi.core.date.LunarCalendar
 import com.samuelcruz.bochuyendoi.core.date.LunarDate
 import com.samuelcruz.bochuyendoi.core.num.VnNumber
-import com.samuelcruz.bochuyendoi.ui.components.ChoiceChips
+import com.samuelcruz.bochuyendoi.ui.Tool
+import com.samuelcruz.bochuyendoi.ui.components.DetailRow
 import com.samuelcruz.bochuyendoi.ui.components.ErrorText
 import com.samuelcruz.bochuyendoi.ui.components.Hint
+import com.samuelcruz.bochuyendoi.ui.components.InfoNote
+import com.samuelcruz.bochuyendoi.ui.components.InputCard
 import com.samuelcruz.bochuyendoi.ui.components.NumberField
-import com.samuelcruz.bochuyendoi.ui.components.ResultCard
-import com.samuelcruz.bochuyendoi.ui.components.ResultLine
+import com.samuelcruz.bochuyendoi.ui.components.SummaryCard
 import com.samuelcruz.bochuyendoi.ui.components.ToolScaffold
+import com.samuelcruz.bochuyendoi.ui.components.ToolTabs
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CardDefaults
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -52,7 +57,11 @@ fun formatDate(d: LocalDate): String = "${DateCalc.weekday(d)}, ${d.format(DMY)}
 @Composable
 fun DateField(label: String, date: LocalDate, onPick: (LocalDate) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth().clickable { open = true }) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().clickable { open = true },
+    ) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -79,72 +88,66 @@ fun DateField(label: String, date: LocalDate, onPick: (LocalDate) -> Unit) {
 private enum class DateTab(val label: String) { BETWEEN("Khoảng cách"), ADD("Cộng / trừ"), LUNAR("Âm ↔ Dương") }
 
 @Composable
-fun DateScreen(onBack: () -> Unit) {
+fun DateScreen(tool: Tool, onBack: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(DateTab.BETWEEN) }
-    ToolScaffold("Ngày", onBack) {
-        ChoiceChips(DateTab.entries, tab, { it.label }) { tab = it }
+    ToolScaffold(tool.title, onBack, tool.icon, tool.accent) {
+        ToolTabs(DateTab.entries, tab, { it.label }) { tab = it }
         when (tab) {
-            DateTab.BETWEEN -> BetweenTab()
-            DateTab.ADD -> AddTab()
-            DateTab.LUNAR -> LunarTab()
+            DateTab.BETWEEN -> BetweenTab(tool)
+            DateTab.ADD -> AddTab(tool)
+            DateTab.LUNAR -> LunarTab(tool)
         }
     }
 }
 
 @Composable
-private fun BetweenTab() {
+private fun BetweenTab(tool: Tool) {
     val today = LocalDate.now()
     var from by remember { mutableStateOf(today) }
     var to by remember { mutableStateOf(today.plusMonths(1)) }
-    DateField("Từ ngày", from) { from = it }
-    DateField("Đến ngày", to) { to = it }
-    val b = DateCalc.between(from, to)
-    ResultCard {
-        ResultLine(if (b.days >= 0) "Cách nhau" else "Trước đó", "${VnNumber.plain(java.math.BigDecimal(kotlin.math.abs(b.days)))} ngày", emphasize = true)
-        ResultLine("Theo lịch", DateCalc.describe(b.period))
-        ResultLine("Theo tuần", "${b.weeks} tuần ${b.weekRemainderDays} ngày")
-        ResultLine("Ngày làm việc (T2–T6)", "${b.workdays} ngày", note = "Chưa trừ ngày lễ, Tết")
+    InputCard {
+        DateField("Từ ngày", from) { from = it }
+        DateField("Đến ngày", to) { to = it }
     }
-    Hint("Không tính ngày bắt đầu (như \"còn bao nhiêu ngày nữa\"). Tính cả hai đầu thì cộng thêm 1.")
+    val b = DateCalc.between(from, to)
+    SummaryCard(tool.accent, if (b.days >= 0) "Cách nhau" else "Đã qua (ngày đến ở trước ngày bắt đầu)", "${VnNumber.plain(java.math.BigDecimal(kotlin.math.abs(b.days)))} ngày", DateCalc.describe(b.period)) {
+        DetailRow("Theo tuần", "${b.weeks} tuần ${b.weekRemainderDays} ngày")
+        DetailRow("Ngày làm việc (T2–T6)", "${b.workdays} ngày", note = "Chưa trừ ngày lễ, Tết")
+    }
+    InfoNote("Không tính ngày bắt đầu (như \"còn bao nhiêu ngày nữa\"). Muốn tính cả hai đầu thì cộng thêm 1.")
 }
 
 @Composable
-private fun AddTab() {
+private fun AddTab(tool: Tool) {
     var start by remember { mutableStateOf(LocalDate.now()) }
     var raw by remember { mutableStateOf("30") }
     var step by remember { mutableStateOf(DateCalc.Step.DAY) }
     var subtract by remember { mutableStateOf(false) }
-    DateField("Ngày bắt đầu", start) { start = it }
-    ChoiceChips(listOf(false, true), subtract, { if (it) "Trừ" else "Cộng" }) { subtract = it }
-    NumberField(raw, { raw = it }, "Số lượng", allowDecimal = false, suffix = step.label)
-    ChoiceChips(DateCalc.Step.entries, step, { it.label }) { step = it }
-    val n = VnNumber.parse(raw)?.toLong()
-    if (n == null || n > 100_000) {
-        Hint("Nhập một số (tối đa 100.000).")
+    InputCard {
+        DateField("Ngày bắt đầu", start) { start = it }
+        ToolTabs(listOf(false, true), subtract, { if (it) "Trừ đi" else "Cộng thêm" }) { subtract = it }
+        NumberField(raw, { raw = it }, "Số lượng", allowDecimal = false, suffix = step.label)
+        ToolTabs(DateCalc.Step.entries, step, { it.label.replaceFirstChar { c -> c.uppercase() } }) { step = it }
+    }
+    val n = VnNumber.parseIntIn(raw, 0..100_000)?.toLong()
+    if (n == null) {
+        if (raw.isEmpty()) Hint("Nhập số lượng.") else ErrorText("Nhập số nguyên từ 0 đến 100.000.")
         return
     }
     val result = runCatching { DateCalc.add(start, if (subtract) -n else n, step) }.getOrNull() ?: run { ErrorText("Ngày nằm ngoài phạm vi"); return }
-    ResultCard {
-        ResultLine("Kết quả", formatDate(result), emphasize = true)
-        if (result.year in LunarCalendar.YEARS) {
-            val l = LunarCalendar.solarToLunar(result)
-            ResultLine("Âm lịch", "$l (${LunarCalendar.canChiYear(l.year)})")
-        }
-    }
-    if (step == DateCalc.Step.MONTH || step == DateCalc.Step.YEAR) Hint("Cộng tháng vào ngày 31 mà tháng sau không có ngày 31 thì ra ngày cuối tháng.")
+    val lunar = if (result.year in LunarCalendar.YEARS) LunarCalendar.solarToLunar(result) else null
+    SummaryCard(tool.accent, "Kết quả", formatDate(result), lunar?.let { "Âm lịch $it (${LunarCalendar.canChiYear(it.year)})" })
+    if (step == DateCalc.Step.MONTH || step == DateCalc.Step.YEAR) InfoNote("Cộng tháng vào ngày 31 mà tháng đích không có ngày 31 thì ra ngày cuối tháng (31/1 + 1 tháng = 28 hoặc 29/2).")
 }
 
 @Composable
-private fun LunarTab() {
+private fun LunarTab(tool: Tool) {
     var solar by remember { mutableStateOf(LocalDate.now()) }
-    DateField("Ngày dương lịch", solar) { solar = it }
+    Text("Dương lịch → âm lịch", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    InputCard { DateField("Ngày dương lịch", solar) { solar = it } }
     if (solar.year in LunarCalendar.YEARS) {
         val l = LunarCalendar.solarToLunar(solar)
-        ResultCard {
-            ResultLine("Âm lịch", "Ngày ${l.day} tháng ${l.month}${if (l.isLeap) " (nhuận)" else ""} năm ${l.year}", emphasize = true)
-            ResultLine("Năm", LunarCalendar.canChiYear(l.year))
-            ResultLine("Ngày", LunarCalendar.canChiDay(solar))
-        }
+        SummaryCard(tool.accent, "Âm lịch", "${l.day}/${l.month}${if (l.isLeap) " nhuận" else ""}/${l.year}", "Năm ${LunarCalendar.canChiYear(l.year)} · ngày ${LunarCalendar.canChiDay(solar)}")
     } else {
         ErrorText("Âm lịch chỉ tính được cho năm ${LunarCalendar.YEARS.first}–${LunarCalendar.YEARS.last}.")
     }
@@ -155,17 +158,21 @@ private fun LunarTab() {
     var month by remember { mutableStateOf(init.month.toString()) }
     var year by remember { mutableStateOf(init.year.toString()) }
     var leap by remember { mutableStateOf(false) }
-    Text("Âm lịch → dương lịch", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        NumberField(day, { day = it.take(2) }, "Ngày", modifier = Modifier.weight(1f), allowDecimal = false)
-        NumberField(month, { month = it.take(2) }, "Tháng", modifier = Modifier.weight(1f), allowDecimal = false)
-        NumberField(year, { year = it.take(4) }, "Năm", modifier = Modifier.weight(1.4f), allowDecimal = false)
-    }
+    Text("Âm lịch → dương lịch", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     val y = year.toIntOrNull()
     val leapMonth = y?.takeIf { it in LunarCalendar.YEARS }?.let { LunarCalendar.leapMonthOf(it) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = leap, onCheckedChange = { leap = it }, enabled = leapMonth != null)
-        Text(if (leapMonth != null) "Tháng nhuận (năm $y nhuận tháng $leapMonth)" else "Tháng nhuận (năm này không có)")
+    // Đổi sang năm không nhuận: bỏ chọn "tháng nhuận" (không để ô bị khóa mà vẫn đang chọn).
+    androidx.compose.runtime.LaunchedEffect(leapMonth) { if (leapMonth == null) leap = false }
+    InputCard {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NumberField(day, { day = it }, "Ngày", modifier = Modifier.weight(1f), allowDecimal = false, showClear = false, maxLength = 2)
+            NumberField(month, { month = it }, "Tháng", modifier = Modifier.weight(1f), allowDecimal = false, showClear = false, maxLength = 2)
+            NumberField(year, { year = it }, "Năm", modifier = Modifier.weight(1.3f), allowDecimal = false, showClear = false, maxLength = 4)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = leap, onCheckedChange = { leap = it }, enabled = leapMonth != null)
+            Text(if (leapMonth != null) "Tháng nhuận (năm $y nhuận tháng $leapMonth)" else "Tháng nhuận (năm này không có)", style = MaterialTheme.typography.bodyMedium)
+        }
     }
     val d = day.toIntOrNull()
     val m = month.toIntOrNull()
@@ -173,17 +180,18 @@ private fun LunarTab() {
         d == null || m == null || y == null -> Hint("Nhập ngày, tháng, năm âm lịch.")
         y !in LunarCalendar.YEARS -> ErrorText("Năm phải trong khoảng ${LunarCalendar.YEARS.first}–${LunarCalendar.YEARS.last}.")
         m !in 1..12 -> ErrorText("Tháng âm lịch từ 1 đến 12.")
+        d !in 1..30 -> ErrorText("Ngày âm lịch từ 1 đến 30.")
+        leap && leapMonth != m -> ErrorText("Năm $y (âm) không có tháng $m nhuận" + (leapMonth?.let { " (chỉ nhuận tháng $it)" } ?: "") + ".")
         else -> {
-            val result = LunarCalendar.lunarToSolar(LunarDate(d, m, y, leap && leapMonth == m))
+            val result = LunarCalendar.lunarToSolar(LunarDate(d, m, y, leap))
             if (result == null) {
-                val len = LunarCalendar.daysInLunarMonth(m, y, leap && leapMonth == m)
-                ErrorText(if (leap && leapMonth != m) "Năm $y không nhuận tháng $m." else "Tháng $m năm $y (âm) chỉ có $len ngày.")
+                ErrorText("Tháng $m${if (leap) " nhuận" else ""} năm $y (âm) chỉ có ${LunarCalendar.daysInLunarMonth(m, y, leap)} ngày.")
             } else {
-                ResultCard { ResultLine("Dương lịch", formatDate(result), emphasize = true) }
+                SummaryCard(tool.accent, "Dương lịch", formatDate(result))
             }
         }
     }
-    Hint("Âm lịch Việt Nam (múi giờ UTC+7), có thể khác lịch Trung Quốc ở một vài năm.")
+    InfoNote("Âm lịch Việt Nam (múi giờ UTC+7), có thể khác lịch Trung Quốc ở một vài năm. Tính được cho năm 1800–2199.")
 }
 
 @Composable

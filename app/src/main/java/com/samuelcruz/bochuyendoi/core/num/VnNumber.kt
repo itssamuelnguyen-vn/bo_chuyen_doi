@@ -14,21 +14,37 @@ object VnNumber {
     const val DECIMAL = ','
     const val GROUP = '.'
     val MATH: MathContext = MathContext(34, RoundingMode.HALF_EVEN)
-    private const val MAX_RAW_LENGTH = 40
+    const val MAX_RAW_LENGTH = 40
 
     /**
      * Làm sạch chữ người dùng vừa gõ / dán thành chuỗi thô. Dấu chấm được hiểu là dấu thập phân (dấu nghìn đã tự chèn,
      * người dùng không cần gõ; vài bàn phím số chỉ có dấu chấm) — trừ khi chuỗi dán vào có từ hai dấu chấm
      * "1.234.567" hoặc có cả chấm lẫn phẩy kiểu Việt "1.234,5" (khi đó dấu chấm là dấu nghìn).
      */
-    fun sanitize(input: String, allowNegative: Boolean = false, allowDecimal: Boolean = true): String {
-        var text = input.trim().replace(" ", "").replace(" ", "")
-        val hasComma = text.contains(',')
-        val dots = text.count { it == '.' }
-        text = when {
-            hasComma && dots > 0 -> text.replace(".", "")                         // 1.234,5
-            !hasComma && dots > 1 -> text.replace(".", "")                        // 1.234.567
-            else -> text.replace('.', ',')                                         // gõ "." = dấu thập phân
+    /**
+     * Làm sạch chữ thành chuỗi thô; null nếu dài quá [MAX_RAW_LENGTH] (ô nhập giữ giá trị cũ thay vì cắt bớt).
+     *  - Gõ phím ([pasted] = false): dấu chấm = dấu thập phân (dấu nghìn đã tự chèn); chỉ giữ dấu phẩy đầu tiên.
+     *  - Dán ([pasted] = true): đoán theo dạng số: "50.000" / "1.234.567" / "1.234,5" kiểu Việt, "1,234,567" /
+     *    "26,030.00" kiểu Anh, "1,23 × 10⁻⁷" hay "1e5" dạng khoa học (cả kết quả copy từ chính app).
+     */
+    fun sanitizeOrNull(input: String, allowNegative: Boolean = false, allowDecimal: Boolean = true, pasted: Boolean = false): String? {
+        var text = input.trim().replace('\u2212', '-').filterNot { it.isWhitespace() || it == '₫' || it == 'đ' }
+        if (pasted) {
+            scientific(text)?.let { v -> return toRaw(v)?.let { sanitizeOrNull(it, allowNegative, allowDecimal) } }
+            if (looksScientific(text)) return null   // dạng khoa học không đọc được: bỏ qua, không đoán bừa
+            val commas = text.count { it == ',' }
+            val dots = text.count { it == '.' }
+            text = when {
+                commas > 0 && dots > 0 -> if (text.lastIndexOf('.') > text.lastIndexOf(',')) text.replace(",", "").replace('.', ',') else text.replace(".", "")
+                dots > 1 -> text.replace(".", "")                                      // 1.234.567
+                dots == 1 && PASTED_GROUPED.matches(text) -> text.replace(".", "")     // 50.000 (không nhận 0.125)
+                commas > 1 && groupedBy(text, ',') -> text.replace(",", "")            // 1,234,567
+                else -> text.replace('.', ',')
+            }
+            // Ô số nguyên (tháng, năm, ngày) mà dán "2,5": bỏ qua, không biến thành 25.
+            if (!allowDecimal && text.substringAfter(',', "").any { it in '1'..'9' }) return null
+        } else {
+            text = text.replace('.', ',')
         }
         val out = StringBuilder()
         var seenComma = false
@@ -38,14 +54,77 @@ object VnNumber {
                 c == ',' && allowDecimal && !seenComma -> { seenComma = true; out.append(if (out.isEmpty() || out.toString() == "-") "0," else ",") }
                 c == '-' && allowNegative && i == 0 -> out.append('-')
             }
-            if (out.length >= MAX_RAW_LENGTH) break
         }
         // Bỏ số 0 thừa ở đầu ("007" -> "7", nhưng giữ "0,5").
         val s = out.toString()
         val neg = s.startsWith("-")
         var body = if (neg) s.substring(1) else s
         while (body.length > 1 && body[0] == '0' && body[1].isDigit()) body = body.substring(1)
-        return (if (neg) "-" else "") + body
+        val result = (if (neg) "-" else "") + body
+        return if (result.length > MAX_RAW_LENGTH) null else result
+    }
+
+    private val PASTED_GROUPED = Regex("-?[1-9]\\d{0,2}\\.\\d{3}")
+    private val SUPER_DIGITS = mapOf('⁰' to '0', '¹' to '1', '²' to '2', '³' to '3', '⁴' to '4', '⁵' to '5', '⁶' to '6', '⁷' to '7', '⁸' to '8', '⁹' to '9', '⁻' to '-')
+    private val SCI_TIMES = Regex("(-?[\\d.,]+)[×x*]10\\^?([-⁻]?[\\d⁰¹²³⁴⁵⁶⁷⁸⁹]+)")
+    private val SCI_E = Regex("(-?[\\d.,]+)[eE]([-+]?\\d{1,4})")
+
+    private fun looksScientific(t: String) = t.contains('×') || t.any { it in SUPER_DIGITS } || Regex("\\d[eE][-+]?\\d").containsMatchIn(t)
+
+    /** "1,23×10⁻⁷" / "1.5e3" -> số; null nếu không phải dạng khoa học. Phần định trị theo kiểu Việt (dấu phẩy thập phân). */
+    private fun scientific(t: String): BigDecimal? {
+        val m = SCI_TIMES.matchEntire(t) ?: SCI_E.matchEntire(t) ?: return null
+        val mantissa = m.groupValues[1].let { if (it.contains(',')) it.replace(".", "").replace(',', '.') else it }
+        val exp = m.groupValues[2].map { SUPER_DIGITS[it] ?: it }.joinToString("").removePrefix("+").toIntOrNull() ?: return null
+        if (exp !in -60..60) return null
+        return mantissa.toBigDecimalOrNull()?.scaleByPowerOfTen(exp)
+    }
+
+    /** "1,234,567": mọi nhóm sau dấu phân cách đều đúng 3 chữ số. */
+    private fun groupedBy(text: String, sep: Char): Boolean {
+        val parts = text.trimStart('-').split(sep)
+        return parts.size > 1 && parts[0].isNotEmpty() && parts[0].length <= 3 && parts.drop(1).all { it.length == 3 && it.all(Char::isDigit) }
+    }
+
+    /**
+     * Một lần sửa trong ô nhập số: [oldText] -> [newText] (con trỏ [newCursor]). Trả về (chuỗi thô, con trỏ) hoặc null =
+     * bỏ qua phím này. Chèn hơn 1 ký tự (kể cả chọn hết rồi dán) = dán. Gõ dấu thập phân khi đã có dấu phẩy = bỏ qua
+     * (không dời dấu phẩy). Con trỏ giữ khoảng cách tới cuối chữ như trước khi làm sạch.
+     */
+    fun edit(
+        oldText: String,
+        newText: String,
+        newCursor: Int,
+        allowNegative: Boolean,
+        allowDecimal: Boolean,
+        maxLength: Int = MAX_RAW_LENGTH,
+        /** Vùng đang chọn trước khi sửa (chọn hết rồi dán: chữ dán vào = từ đầu vùng chọn tới con trỏ mới). */
+        oldSelection: IntRange? = null,
+    ): Pair<String, Int>? {
+        val inserted = if (oldSelection != null && !oldSelection.isEmpty() && oldSelection.first in 0..newCursor && newCursor <= newText.length) {
+            newText.substring(oldSelection.first, newCursor)
+        } else {
+            var prefix = 0
+            while (prefix < oldText.length && prefix < newText.length && oldText[prefix] == newText[prefix]) prefix++
+            var suffix = 0
+            while (suffix < oldText.length - prefix && suffix < newText.length - prefix &&
+                oldText[oldText.length - 1 - suffix] == newText[newText.length - 1 - suffix]) suffix++
+            newText.substring(prefix, newText.length - suffix)
+        }
+        val pasted = inserted.length > 1
+        if (!pasted && (inserted == "." || inserted == ",") && oldText.contains(',')) return null
+        val s = sanitizeOrNull(newText, allowNegative, allowDecimal, pasted) ?: return null
+        if (s.trimStart('-').length > maxLength) return null
+        val fromEnd = (newText.length - newCursor).coerceAtLeast(0)
+        return s to (s.length - fromEnd).coerceIn(0, s.length)
+    }
+
+    /** Số nguyên trong khoảng [range]; null nếu trống, có phần lẻ, hoặc ngoài khoảng (không bao giờ cắt bit âm thầm). */
+    fun parseIntIn(raw: String, range: IntRange): Int? {
+        val v = parse(raw) ?: return null
+        if (v.signum() != 0 && v.stripTrailingZeros().scale() > 0) return null
+        if (v < java.math.BigDecimal(range.first) || v > java.math.BigDecimal(range.last)) return null
+        return v.toInt()
     }
 
     /** Chuỗi thô -> số; null nếu trống / chỉ có dấu trừ. */
@@ -143,10 +222,14 @@ object VnNumber {
         return (if (neg) "-" else "") + groupDigits(intPart) + (if (frac.isNotEmpty()) "$DECIMAL$frac" else "")
     }
 
-    /** Chuỗi thô của một số (để đưa kết quả vào ô nhập khi bấm "dùng giá trị này"). */
-    fun toRaw(value: BigDecimal, significant: Int = 15): String {
+    /**
+     * Chuỗi thô của một số (để đưa kết quả vào ô nhập khi đảo chiều). null nếu quá dài cho ô nhập (số cực lớn / cực nhỏ):
+     * khi đó giữ nguyên giá trị đang nhập.
+     */
+    fun toRaw(value: BigDecimal, significant: Int = 15): String? {
         val v = value.round(MathContext(significant, RoundingMode.HALF_UP)).stripTrailingZeros()
+        if (v.precision() - v.scale() > MAX_RAW_LENGTH || v.scale() > MAX_RAW_LENGTH - 2) return null
         val s = (if (v.scale() < 0) v.setScale(0) else v).toPlainString()
-        return s.replace('.', DECIMAL)
+        return s.replace('.', DECIMAL).takeIf { it.length <= MAX_RAW_LENGTH }
     }
 }

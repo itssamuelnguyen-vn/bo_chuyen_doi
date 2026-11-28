@@ -5,7 +5,7 @@ package com.samuelcruz.bochuyendoi.core.calc
  * 2000), Bộ Y tế Việt Nam cũng dùng: từ 23 là thừa cân, từ 25 là béo phì. Có ngưỡng quốc tế để so sánh.
  */
 object Bmi {
-    enum class Standard(val label: String) { ASIA("Châu Á (WHO 2000)"), WHO("Quốc tế (WHO)") }
+    enum class Standard(val label: String) { ASIA("Châu Á"), WHO("Quốc tế") }
 
     data class Band(val from: Double, val to: Double, val label: String)
 
